@@ -1683,20 +1683,44 @@ function AutoComboModal({ isOpen, onClose, combos = [], activeProviders = [], on
 
     setGenerating(true);
     let createdCount = 0;
+    let updatedCount = 0;
     const errors = [];
+
+    // Build a map of existing combos for quick lookup
+    const existingComboMap = {};
+    for (const combo of combos) {
+      existingComboMap[combo.name] = combo.id;
+    }
 
     for (const item of toCreate) {
       try {
-        const res = await fetch("/api/combos", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: item.name, models: item.models }),
-        });
-        if (res.ok) {
-          createdCount++;
+        let res;
+        if (existingComboMap[item.name]) {
+          // Combo exists - update it
+          res = await fetch(`/api/combos/${existingComboMap[item.name]}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: item.name, models: item.models }),
+          });
+          if (res.ok) {
+            updatedCount++;
+          } else {
+            const err = await res.json().catch(() => ({}));
+            errors.push(`${item.name} (update): ${err.error || "Failed"}`);
+          }
         } else {
-          const err = await res.json().catch(() => ({}));
-          errors.push(`${item.name}: ${err.error || "Failed"}`);
+          // Combo doesn't exist - create it
+          res = await fetch("/api/combos", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: item.name, models: item.models }),
+          });
+          if (res.ok) {
+            createdCount++;
+          } else {
+            const err = await res.json().catch(() => ({}));
+            errors.push(`${item.name}: ${err.error || "Failed"}`);
+          }
         }
       } catch (e) {
         errors.push(`${item.name}: ${e.message}`);
@@ -1705,14 +1729,20 @@ function AutoComboModal({ isOpen, onClose, combos = [], activeProviders = [], on
 
     setGenerating(false);
 
-    if (createdCount > 0) {
+    if (createdCount > 0 || updatedCount > 0) {
       await onCreated();
+      const parts = [];
+      if (createdCount > 0) parts.push(`Created ${createdCount} combo${createdCount === 1 ? "" : "s"}`);
+      if (updatedCount > 0) parts.push(`Updated ${updatedCount} combo${updatedCount === 1 ? "" : "s"}`);
+      const summary = parts.join(", ");
       if (errors.length > 0) {
-        alert(`Created ${createdCount} combo(s). Failed: ${errors.join(", ")}`);
+        alert(`${summary}. Failed: ${errors.join(", ")}`);
+      } else {
+        alert(summary);
       }
       onClose();
     } else if (errors.length > 0) {
-      alert(`Failed to create combos:\n${errors.join("\n")}`);
+      alert(`Failed:\n${errors.join("\n")}`);
     }
   };
 
