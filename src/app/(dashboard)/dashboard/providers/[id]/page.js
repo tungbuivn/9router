@@ -24,7 +24,6 @@ import EditAcpNodeModal from "./EditAcpNodeModal";
 import AddCustomModelModal from "./AddCustomModelModal";
 import BulkImportCodexModal from "./BulkImportCodexModal";
 import BulkImportGrokCliModal from "./BulkImportGrokCliModal";
-import BulkImportMinimaxCliModal from "./BulkImportMinimaxCliModal";
 import CustomConfigCard from "./CustomConfigCard";
 import AutoPingScheduleModal from "./AutoPingScheduleModal";
 import WebLoginButton, { WEB_LOGIN_PROVIDERS } from "../components/WebLoginButton.js";
@@ -65,7 +64,6 @@ export default function ProviderDetailPage() {
   const [addConnectionError, setAddConnectionError] = useState("");
   const [showBulkImportCodex, setShowBulkImportCodex] = useState(false);
   const [showBulkImportGrokCli, setShowBulkImportGrokCli] = useState(false);
-  const [showBulkImportMinimaxCli, setShowBulkImportMinimaxCli] = useState(false);
   const [importingMinimaxCli, setImportingMinimaxCli] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [showEditNodeModal, setShowEditNodeModal] = useState(false);
@@ -838,6 +836,36 @@ export default function ProviderDetailPage() {
       alert(translate("Failed to import Cline CLI session") + ": " + error.message);
     } finally {
       setImportingClineCli(false);
+    }
+  };
+  // MiniMax Code CLI (mmx): import the session the CLI already signed in with.
+  // The CLI stores its OAuth tokens in ~/.mmx/config.json, so the server can
+  // create a normal oauth connection that refreshes like any other mcode one.
+  const handleImportMinimaxCli = async () => {
+    if (importingMinimaxCli) return;
+    setImportingMinimaxCli(true);
+    try {
+      const res = await fetch("/api/oauth/minimax-cli/auto-import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: providerId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || translate("Failed to import MiniMax CLI session"));
+        return;
+      }
+      await fetchConnections();
+      alert(
+        data.reused
+          ? translate("Refreshed the existing MiniMax connection from the CLI session")
+          : translate("Imported MiniMax CLI session")
+      );
+    } catch (error) {
+      console.log("Error importing MiniMax CLI session:", error);
+      alert(translate("Failed to import MiniMax CLI session") + ": " + error.message);
+    } finally {
+      setImportingMinimaxCli(false);
     }
   };
   // Fetch the live Cline /models catalog and add every model not yet present.
@@ -1902,9 +1930,9 @@ export default function ProviderDetailPage() {
                         size="sm"
                         icon="download"
                         variant="secondary"
-                        onClick={() => setShowBulkImportMinimaxCli(true)}
+                        onClick={handleImportMinimaxCli}
                         disabled={importingMinimaxCli}
-                        title={translate("Import MiniMax CLI accounts from ~/.minimax/")}
+                        title={translate("Import the session the MiniMax CLI is already signed in with (~/.mmx/config.json)")}
                       >
                         {importingMinimaxCli ? translate("Importing...") : translate("Import from CLI")}
                       </Button>
@@ -2016,9 +2044,9 @@ export default function ProviderDetailPage() {
                       size="sm"
                       icon="download"
                       variant="secondary"
-                      onClick={() => setShowBulkImportMinimaxCli(true)}
+                      onClick={handleImportMinimaxCli}
                       disabled={importingMinimaxCli}
-                      title={translate("Import MiniMax CLI accounts from ~/.minimax/")}
+                      title={translate("Import the session the MiniMax CLI is already signed in with (~/.mmx/config.json)")}
                       className="w-full sm:w-auto"
                     >
                       {importingMinimaxCli ? translate("Importing...") : translate("Import from CLI")}
@@ -2285,14 +2313,6 @@ export default function ProviderDetailPage() {
         <BulkImportGrokCliModal
           isOpen={showBulkImportGrokCli}
           onClose={() => setShowBulkImportGrokCli(false)}
-          onSuccess={fetchConnections}
-        />
-      )}
-
-      {providerId === "minimax-code-global" && (
-        <BulkImportMinimaxCliModal
-          isOpen={showBulkImportMinimaxCli}
-          onClose={() => setShowBulkImportMinimaxCli(false)}
           onSuccess={fetchConnections}
         />
       )}

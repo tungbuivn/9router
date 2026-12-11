@@ -29,7 +29,6 @@ const PUBLIC_API_PATHS = [
   "/api/auth/status",
   "/api/auth/oidc",
   "/api/auth/saml",
-  "/api/version",
   "/api/settings/require-login",
 ];
 
@@ -52,11 +51,11 @@ const ALWAYS_PROTECTED = [
   "/api/shutdown",
   "/api/settings/database",
   "/api/version/shutdown",
-  "/api/version/update",
   "/api/oauth/cursor/auto-import",
   "/api/oauth/kiro/auto-import",
   "/api/oauth/zed/auto-import",
   "/api/oauth/antigravity/auto-import",
+  "/api/oauth/minimax-cli/auto-import",
   "/api/oauth/minimax-code/lease",
   "/api/oauth/minimax-code-global/lease",
 ];
@@ -98,6 +97,7 @@ const LOCAL_ONLY_PATHS = [
   "/api/oauth/kiro/auto-import",
   "/api/oauth/zed/auto-import",
   "/api/oauth/antigravity/auto-import",
+  "/api/oauth/minimax-cli/auto-import",
   "/api/oauth/minimax-code/lease",
   "/api/oauth/minimax-code-global/lease",
   "/api/auth/reset-password",
@@ -191,12 +191,24 @@ async function hasValidToken(request) {
   return await verifyDashboardAuthToken(token);
 }
 
-// Read settings directly from DB to avoid self-fetch deadlock in proxy
+// Read settings directly from DB to avoid self-fetch deadlock in proxy.
+//
+// A transient read failure must not flip the guard's defaults. When `getSettings()`
+// throws (SQLite busy right after a restart, adapter still initialising) the guard
+// used to fall back to `requireLogin = true` and redirect /dashboard → /login,
+// while `/api/auth/status` (a Node route handler) could succeed in the same moment
+// and report `requireLogin: false`, so the login page immediately bounced the user
+// back to /dashboard. That round-trip is the occasional "page refreshed by itself"
+// flash. Keep the last successfully read settings and use them as the fallback.
+let lastGoodSettings = null;
+
 async function loadSettings() {
   try {
-    return await getSettings();
+    const settings = await getSettings();
+    if (settings) lastGoodSettings = settings;
+    return settings;
   } catch {
-    return null;
+    return lastGoodSettings;
   }
 }
 
