@@ -68,6 +68,16 @@ const AUTO_PING_TOOLTIPS = {
   codex: "Auto-starts the next 5h Codex window after reset by sending a tiny request. Consumes a small amount of quota.",
 };
 
+// A dev-server reload, a laptop sleep/wake, or a dropped connection fails the
+// request before any response exists, so the browser throws a TypeError
+// ("Failed to fetch" in Chromium/Firefox, "Load failed" in Safari). The auto-refresh
+// loop hits this routinely; treating it as an error both blanks the table and makes
+// the dev overlay report a TypeError. It is retried by the next tick instead.
+function isTransientNetworkError(error) {
+  if (!error || error.name !== "TypeError") return false;
+  return /failed to fetch|load failed|networkerror|network request failed/i.test(error.message || "");
+}
+
 function kiroMethodLabel(conn) {
   const m = conn.providerSpecificData?.authMethod;
   if (m && KIRO_METHOD_LABELS[m]) return KIRO_METHOD_LABELS[m];
@@ -224,9 +234,18 @@ export default function ProviderLimits() {
   const intervalRef = useRef(null);
   const countdownRef = useRef(null);
   const tickCountRef = useRef(0);
+  const connectionsAbortRef = useRef(null);
+  const refreshingRef = useRef(false);
 
   const fetchConnections = useCallback(
     async (targetPage = page) => {
+      // Only the newest request may settle: a page/size/filter change or an
+      // auto-refresh tick would otherwise race the previous response back in.
+      connectionsAbortRef.current?.abort();
+      const controller = new AbortController();
+      connectionsAbortRef.current = controller;
+      const isAborted = () => controller.signal.aborted;
+
       try {
         const params = new URLSearchParams({
           page: String(targetPage),
@@ -241,10 +260,15 @@ export default function ProviderLimits() {
 
         const response = await fetch(
           `/api/providers/client?${params.toString()}`,
+          { signal: controller.signal },
         );
-        if (!response.ok) throw new Error("Failed to fetch connections");
+        if (!response.ok) {
+          throw new Error(`Failed to fetch connections (HTTP ${response.status})`);
+        }
 
         const data = await response.json();
+        if (isAborted()) return null;
+
         const connectionList = data.connections || [];
         const nextPagination = getSafePagination(data.pagination, pageSize);
         const nextTotals = getSafeTotals(data.totals, connectionList.length);
@@ -256,6 +280,19 @@ export default function ProviderLimits() {
         setPage(getPaginationPageValue(data.pagination, targetPage));
         return connectionList;
       } catch (error) {
+        // Superseded by a newer request or unmounted mid-flight — nothing to report.
+        if (isAborted() || error?.name === "AbortError") return null;
+
+        // A dev-server reload or a laptop sleep/wake breaks the request at the
+        // network layer ("TypeError: Failed to fetch" / "Load failed"). That is a
+        // transient blip, not a defect: keep the rows already on screen and let the
+        // next auto-refresh tick recover instead of wiping the table and printing a
+        // console error the dev overlay reports as a TypeError.
+        if (isTransientNetworkError(error)) {
+          console.warn("[ProviderLimits] connections refresh skipped:", error.message);
+          return null;
+        }
+
         console.error("Error fetching connections:", error);
         setConnections([]);
         setProviderOptions([]);
@@ -264,8 +301,11 @@ export default function ProviderLimits() {
         return [];
       }
     },
-    [accountFilter, expiringFirst, page, pageSize, providerFilter],
+    [accountFilter, page, pageSize, providerFilter],
   );
+
+  // Drop any in-flight listing request when the component goes away.
+  useEffect(() => () => connectionsAbortRef.current?.abort(), []);
 
   // Fetch quota for a specific connection
   const fetchQuota = useCallback(async (connectionId, provider, { force = false } = {}) => {
@@ -527,7 +567,12 @@ export default function ProviderLimits() {
   }, []);
 
   const refreshAll = useCallback(async (force = false) => {
-    if (refreshingAll) return;
+    // Guard on a ref, not on the `refreshingAll` state: putting the state in the
+    // dependency list gave this callback a new identity on every tick, so the
+    // auto-refresh effect tore down and rebuilt its intervals each time — resetting
+    // the countdown and letting ticks overlap.
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
 
     setRefreshingAll(true);
     setCountdown(60);
@@ -540,6 +585,8 @@ export default function ProviderLimits() {
 
     try {
       const visibleConnections = await fetchConnections(page);
+      // null = superseded or a transient network blip; the rows on screen stay put.
+      if (!visibleConnections) return;
 
       setLoading(buildLoadingState(visibleConnections));
       setErrors((prev) =>
@@ -559,15 +606,17 @@ export default function ProviderLimits() {
     } catch (error) {
       console.error("Error refreshing all providers:", error);
     } finally {
+      refreshingRef.current = false;
       setRefreshingAll(false);
     }
-  }, [refreshingAll, fetchConnections, fetchQuota, page]);
+  }, [fetchConnections, fetchQuota, page]);
 
   useEffect(() => {
     const initializeData = async () => {
       setConnectionsLoading(true);
       const visibleConnections = await fetchConnections(page);
       setConnectionsLoading(false);
+      if (!visibleConnections) return;
 
       // Always fetch fresh quota on mount, no cache display
       setLoading(buildLoadingState(visibleConnections));
